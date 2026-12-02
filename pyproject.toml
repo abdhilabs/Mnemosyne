@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mnemosyne-shared-memory-mcp"
+version = "0.1.0"
+description = "A scoped, self-hostable shared-memory MCP server backed by Honcho"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "AbdhiLabs" }]
+dependencies = ["mcp==2.3.0"]
+
+[project.scripts]
+mnemosyne = "mnemosyne.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

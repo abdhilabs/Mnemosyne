@@ -1,0 +1,10 @@
+{
+  "clients": {
+    "example-client": {
+      "token_sha256": "REPLACE_WITH_64_CHARACTER_SHA256_HEX_DIGEST",
+      "scopes": ["memory"],
+      "persona": []
+    }
+  },
+  "persona": {}
+}
