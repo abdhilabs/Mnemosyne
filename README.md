@@ -25,9 +25,15 @@ cp examples/config.example.json config.json
 
 Edit `config.json` for your clients, token SHA-256 digests, scopes, and persona allowlists. Set the `HONCHO_*` and `MNEMOSYNE_*` environment variables for your deployment, including a protected token file via `MNEMOSYNE_TOKEN_FILE`. See [Configuration](#configuration).
 
-Run from the repository root:
+Create a protected `secrets/token` file containing the token matching your configured digest. Replace these example Honcho settings with your deployment values. Run from the repository root:
 
 ```sh
+export MNEMOSYNE_CONFIG="$PWD/config.json"
+export MNEMOSYNE_TOKEN_FILE="$PWD/secrets/token"
+export HONCHO_BASE_URL="http://localhost:8000"
+export HONCHO_WORKSPACE="example-workspace"
+export HONCHO_OBSERVER="example-agent"
+export HONCHO_OBSERVED="example-person"
 PYTHONPATH=src python -m mnemosyne.server
 ```
 
@@ -56,3 +62,7 @@ Use a unique high-entropy token per client and keep token files and deployment c
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Container configuration
+
+The image runs as UID/GID `10001:10001`. Mount configuration and token files read-only, for example `--mount type=bind,src=/absolute/config.json,dst=/etc/mnemosyne/config.json,readonly` and `--mount type=bind,src=/absolute/token,dst=/run/secrets/mnemosyne-token,readonly`. Set `MNEMOSYNE_TOKEN_FILE=/run/secrets/mnemosyne-token` and the required `HONCHO_*` settings. Ensure UID 10001 can read both files (and traverse parent directories), without making the token world-readable.
