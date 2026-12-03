@@ -1,6 +1,6 @@
 # Mnemosyne
 
-Mnemosyne is a self-hosted MCP server for sharing scoped memory and persona data between AI clients. It uses Honcho as the memory backend.
+Mnemosyne is a self-hosted MCP server for sharing scoped memory and persona data between AI clients. This server implementation currently uses Honcho as its backend. The separately packaged `mnemosyne-sync` skill is provider-neutral and can be used with any memory provider that supports search, write, and readback.
 
 ## Features
 
@@ -37,8 +37,8 @@ PYTHONPATH=src python -m mnemosyne.server
 - `MNEMOSYNE_TOKEN_FILE`: protected file containing this server instance's bearer token. Prefer this over `MNEMOSYNE_TOKEN`.
 - `MNEMOSYNE_TOKEN`: direct token value; avoid where process environments are visible.
 - `HONCHO_BASE_URL`: Honcho API base URL; default `http://honcho-api-1:8000`.
-- `HONCHO_WORKSPACE`: workspace slug; default `abdhilabs-homelab`.
-- `HONCHO_OBSERVER`, `HONCHO_OBSERVED`: Honcho peer IDs; defaults `zann` and `abdhi`.
+- `HONCHO_WORKSPACE`: workspace slug; set this to a workspace available to your deployment.
+- `HONCHO_OBSERVER`, `HONCHO_OBSERVED`: Honcho peer IDs; set these to the observer and observed peers available to your deployment.
 - `MNEMOSYNE_BIND`, `MNEMOSYNE_PORT`: listen address and port; defaults `0.0.0.0` and `19080`.
 - `MNEMOSYNE_RESOURCE_URL`: externally advertised MCP resource URL.
 

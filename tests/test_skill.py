@@ -4,30 +4,34 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "mnemosyne-sync" / "SKILL.md"
+GUIDE = ROOT / "AGENTS.md"
 
 
 class MnemosyneSyncSkillTests(unittest.TestCase):
-    def test_skill_has_valid_metadata_and_completion_states(self):
+    def test_skill_metadata_and_completion_states(self):
         text = SKILL.read_text()
-        self.assertTrue(text.startswith("---\n"))
-        self.assertIn("name: mnemosyne-sync\n", text)
-        self.assertIn("description: Use for Honcho session sync and coverage checks.\n", text)
+        frontmatter = text.split("---", 2)[1]
+        self.assertIn("name: mnemosyne-sync", frontmatter)
+        self.assertRegex(frontmatter, r"(?m)^description: .{1,60}$")
         for status in ("synced", "already covered", "updated", "not synced"):
             self.assertIn(f"`{status}`", text)
 
-    def test_family_privacy_and_verified_readback_are_required(self):
+    def test_provider_neutral_and_readback_verified(self):
         text = SKILL.read_text().lower()
-        self.assertIn("person scope", text)
-        self.assertIn("shared scope", text)
-        self.assertIn("verify by reading or searching honcho again", text)
+        self.assertIn("configured memory provider", text)
+        self.assertIn("honcho is the default example, not a requirement", text)
+        self.assertIn("verify by reading or searching the same provider again", text)
         self.assertIn("never write credentials", text)
 
-    def test_covers_non_coding_sessions_and_end_of_session(self):
+    def test_privacy_scope_and_all_session_coverage(self):
         text = SKILL.read_text().lower()
-        self.assertIn("not just coding", text)
+        self.assertIn("person/project/shared scope", text)
         self.assertIn("end of every substantive session", text)
-        self.assertIn("coding agents", text)
-        self.assertIn("nouride", text)
+        self.assertIn("regardless of agent or domain", text)
+
+    def test_public_repo_guidance_is_not_user_specific(self):
+        text = GUIDE.read_text().lower()
+        self.assertIn("does not assume a particular user, organization, agent product, or memory backend", text)
 
 
 if __name__ == "__main__":

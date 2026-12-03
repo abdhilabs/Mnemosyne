@@ -17,15 +17,13 @@ Mnemosyne is a Python MCP server that exposes scoped Honcho memory and allowlist
 - Do not add dependencies unless the existing MCP SDK cannot provide the required behavior.
 - Keep documentation and code comments in English.
 
-## Shared Honcho Memory
+## Memory Provider Integration
 
-At the end of every substantive implementation or operational session, invoke the `mnemosyne-sync` skill before the final handoff. Check Honcho for existing coverage, write only durable project decisions/results/verification/open follow-ups, read the entry back, and report `synced`, `already covered`, `updated`, or `not synced` with the record ID when available. Never store credentials or claim sync without readback.
+At the end of every substantive session, agents may invoke `mnemosyne-sync` before the final handoff. The configured memory provider is the source of truth; Honcho is one supported example, not a requirement. Check for existing coverage, write only durable domain-relevant facts to the authorized scope, read the entry back, and report `synced`, `already covered`, `updated`, or `not synced`. Never claim sync without readback.
 
-For the family agent, use `mnemosyne-sync` only for durable family-relevant facts and decisions. Confirm sender identity and use the person's own memory scope; write to shared family memory only when the information is appropriate to everyone concerned. Never export a private family fact into this repository or the coding agent's memory. Routine chat and sensitive content that has no durable need stay out of Honcho.
+Agents must respect provider tenancy, workspace, project, person, and shared-memory boundaries. Do not expose one person's private data to another or into a public project repository. If an agent lacks the required provider integration or cannot determine authorized scope, report `not synced` and why. Never store credentials, secrets, or unnecessary sensitive content.
 
-For the coding agent, capture durable project outcome, key decision, verification evidence, and unresolved follow-up, scoped to the correct project/session. Search Honcho before writing and verify every new record by readback.
-
-If an agent lacks the required Honcho tool or cannot determine correct scope, report `not synced` and why; never claim the update happened.
+This repository provides a reusable skill and integration patterns; it does not assume a particular user, organization, agent product, or memory backend.
 
 ## Verification
 
