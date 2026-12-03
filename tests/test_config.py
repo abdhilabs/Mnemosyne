@@ -6,10 +6,73 @@ from pathlib import Path
 from typing import cast
 from unittest import mock
 
-from mnemosyne.server import HonchoHTTPStore, available_memory_providers, create_memory_store, load_config
+from mcp.server.mcpserver.exceptions import ToolError
+
+from mnemosyne.server import (
+    HonchoHTTPStore,
+    StaticClient,
+    available_memory_providers,
+    build_server,
+    create_memory_store,
+    load_config,
+)
 
 
-class ConfigTests(unittest.TestCase):
+class FakeStore:
+    def __init__(self):
+        self.calls = []
+
+    def search(self, query, limit):
+        self.calls.append(("search", query, limit))
+        return [{"id": "record-1", "conclusion": "example"}]
+
+    def read(self, record_id):
+        self.calls.append(("read", record_id))
+        return {"id": record_id, "conclusion": "example"}
+
+    def conclude(self, source, conclusion):
+        self.calls.append(("conclude", source, conclusion))
+        return {"id": "record-2", "conclusion": conclusion}
+
+
+class ConfigTests(unittest.IsolatedAsyncioTestCase):
+    async def test_memory_tools_call_the_selected_store(self):
+        store = FakeStore()
+        verifier = StaticClient("test-agent", {"memory", "memory:write"}, "0" * 64)
+        server = build_server("test-agent", {"memory", "memory:write"}, {}, store, verifier, "http://localhost")
+
+        tools = {tool.name for tool in await server.list_tools()}
+        self.assertEqual(tools, {"memory_search", "memory_read", "memory_conclude"})
+
+        searched = await server.call_tool("memory_search", {"query": "term", "limit": 3})
+        read = await server.call_tool("memory_read", {"id": "record-1"})
+        concluded = await server.call_tool("memory_conclude", {"conclusion": "durable fact"})
+
+        self.assertEqual(searched.structured_content, {"results": [{"id": "record-1", "conclusion": "example"}]})
+        self.assertEqual(read.structured_content, {"id": "record-1", "conclusion": "example"})
+        self.assertEqual(concluded.structured_content, {"id": "record-2", "conclusion": "durable fact"})
+        self.assertEqual(store.calls, [
+            ("search", "term", 3),
+            ("read", "record-1"),
+            ("conclude", "test-agent", "durable fact"),
+        ])
+
+    async def test_memory_write_scope_does_not_expose_conclude(self):
+        store = FakeStore()
+        verifier = StaticClient("reader", {"memory"}, "0" * 64)
+        server = build_server("reader", {"memory"}, {}, store, verifier, "http://localhost")
+        tools = {tool.name for tool in await server.list_tools()}
+        self.assertEqual(tools, {"memory_search", "memory_read"})
+
+    async def test_persona_tool_stays_allowlisted(self):
+        store = FakeStore()
+        verifier = StaticClient("persona-client", {"personas"}, "0" * 64)
+        server = build_server("persona-client", {"personas"}, {"identity": "Synthetic"}, store, verifier, "http://localhost")
+        result = await server.call_tool("persona_read", {"file": "identity"})
+        self.assertEqual(result.structured_content, {"text": "Synthetic"})
+        with self.assertRaisesRegex(ToolError, "Persona alias unavailable"):
+            await server.call_tool("persona_read", {"file": "other"})
+
     def test_only_implemented_provider_is_advertised(self):
         self.assertEqual(available_memory_providers(), ("honcho",))
 
