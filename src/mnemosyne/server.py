@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
@@ -52,8 +52,18 @@ def load_config(config_path: Path, token: str) -> tuple[str, set[str], dict[str,
     return selected
 
 
+class MemoryStore(Protocol):
+    """Provider contract used by Mnemosyne's memory tools."""
+
+    def search(self, query: str, limit: int) -> list[dict[str, Any]]: ...
+
+    def read(self, record_id: str) -> dict[str, Any]: ...
+
+    def conclude(self, source: str, conclusion: str) -> dict[str, Any]: ...
+
+
 class HonchoHTTPStore:
-    """Minimal provider adapter for the Honcho v3 conclusions API."""
+    """Provider adapter for the Honcho v3 conclusions API."""
     def __init__(self, base_url: str, workspace: str, observer: str, observed: str):
         self.base_url = base_url.rstrip("/")
         self.workspace = workspace
@@ -110,7 +120,7 @@ class HonchoHTTPStore:
         items = response.get("items", []) if isinstance(response, dict) else []
         row = next((item for item in items if item.get("id") == record_id), None)
         if row is None:
-            raise ValueError("Conclusion not found in the authorized Hermes memory scope")
+            raise ValueError("Memory record not found in the authorized provider scope")
         return self._record(row)
 
     def conclude(self, source: str, conclusion: str) -> dict[str, Any]:
@@ -130,6 +140,31 @@ class HonchoHTTPStore:
         if not isinstance(row, dict) or not row.get("id"):
             raise RuntimeError("Honcho returned an invalid created conclusion")
         return self._record(row)
+
+
+def create_memory_store(provider: str) -> MemoryStore:
+    """Select an implemented memory backend by provider name."""
+    if provider != "honcho":
+        raise ValueError(f"Unsupported memory provider: {provider}")
+    settings = {
+        "base_url": os.environ.get("HONCHO_BASE_URL", ""),
+        "workspace": os.environ.get("HONCHO_WORKSPACE", ""),
+        "observer": os.environ.get("HONCHO_OBSERVER", ""),
+        "observed": os.environ.get("HONCHO_OBSERVED", ""),
+    }
+    missing = [key for key, value in settings.items() if not value]
+    if missing:
+        raise ValueError(f"Missing Honcho settings: {', '.join(missing)}")
+    return HonchoHTTPStore(**settings)
+
+
+MEMORY_PROVIDERS = ("honcho",)
+
+
+def available_memory_providers() -> tuple[str, ...]:
+    """Return providers with adapters implemented in this release."""
+    return MEMORY_PROVIDERS
+
 
 
 class StaticClient:
@@ -153,7 +188,7 @@ def build_server(client: str, scopes: set[str], personas: dict[str, str], store:
     if "memory" in scopes:
         @server.tool()
         def memory_search(query: str, limit: int = 10) -> dict[str, Any]:
-            """Search Hermes Honcho conclusions for Abdhi, written by Zann Agent."""
+            """Search memory records in the configured provider."""
             if not query.strip() or not 1 <= limit <= 50:
                 raise ToolError("Invalid query or limit")
             try:
@@ -163,7 +198,7 @@ def build_server(client: str, scopes: set[str], personas: dict[str, str], store:
 
         @server.tool()
         def memory_read(id: str) -> dict[str, Any]:
-            """Read a conclusion by ID within the authorized Hermes memory scope."""
+            """Read a memory record by ID within the authorized provider scope."""
             try:
                 return store.read(id)
             except (RuntimeError, ValueError) as exc:
@@ -172,7 +207,7 @@ def build_server(client: str, scopes: set[str], personas: dict[str, str], store:
     if "memory:write" in scopes:
         @server.tool()
         def memory_conclude(conclusion: str) -> dict[str, Any]:
-            """Append an agent-sourced conclusion to Hermes Honcho memory."""
+            """Append an agent-sourced conclusion to the configured memory provider."""
             try:
                 return store.conclude(client, conclusion)
             except (RuntimeError, ValueError) as exc:
@@ -194,14 +229,11 @@ def main() -> int:
     try:
         token = Path(token_path).read_text(encoding="utf-8").strip() if token_path else os.environ.pop("MNEMOSYNE_TOKEN", "")
         client, scopes, personas, digest = load_config(config_path, token)
-        base_url = os.environ.get("HONCHO_BASE_URL", "http://honcho-api-1:8000")
-        workspace = os.environ.get("HONCHO_WORKSPACE", "abdhilabs-homelab")
-        observer = os.environ.get("HONCHO_OBSERVER", "zann")
-        observed = os.environ.get("HONCHO_OBSERVED", "abdhi")
+        provider = os.environ.get("MEMORY_PROVIDER", "honcho").lower()
         bind = os.environ.get("MNEMOSYNE_BIND", "0.0.0.0")
         port = int(os.environ.get("MNEMOSYNE_PORT", "19080"))
         resource_url = os.environ.get("MNEMOSYNE_RESOURCE_URL", f"http://127.0.0.1:{port}")
-        store = HonchoHTTPStore(base_url, workspace, observer, observed)
+        store = create_memory_store(provider)
         verifier = StaticClient(client, scopes, digest)
         server = build_server(client, scopes, personas, store, verifier, resource_url)
     except Exception as exc:

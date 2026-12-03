@@ -2,7 +2,7 @@
 
 ## Project
 
-Mnemosyne is a Python MCP server that exposes scoped Honcho memory and allowlisted persona data to authenticated clients. Keep the implementation small and preserve existing behavior unless a change is requested.
+Mnemosyne is a Python MCP server that exposes scoped memory and allowlisted persona data to authenticated clients. Memory providers use a strategy contract; Honcho is currently the only implemented adapter. Keep the implementation small and preserve existing behavior unless a change is requested.
 
 ## Before changing code
 

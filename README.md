@@ -1,10 +1,10 @@
 # Mnemosyne
 
-Mnemosyne is a self-hosted MCP server for sharing scoped memory and persona data between AI clients. This server implementation currently uses Honcho as its backend. The separately packaged `mnemosyne-sync` skill is provider-neutral and can be used with any memory provider that supports search, write, and readback.
+Mnemosyne is a self-hosted MCP server for sharing scoped memory and persona data between AI clients. Memory access uses a provider strategy; **Honcho is the only implemented provider in the current release**. The separately packaged `mnemosyne-sync` skill is provider-neutral, but that does not make this MCP server compatible with other providers yet.
 
 ## Features
 
-- Search and read Honcho conclusions; optionally write conclusions.
+- Search and read memory records; optionally write records through the selected provider strategy.
 - Read explicitly allowlisted persona entries.
 - Authenticate clients independently with bearer tokens and per-client scopes.
 - Serve MCP over Streamable HTTP.
@@ -36,13 +36,18 @@ PYTHONPATH=src python -m mnemosyne.server
 - `MNEMOSYNE_CONFIG`: client/persona JSON file; default `/etc/mnemosyne/config.json`.
 - `MNEMOSYNE_TOKEN_FILE`: protected file containing this server instance's bearer token. Prefer this over `MNEMOSYNE_TOKEN`.
 - `MNEMOSYNE_TOKEN`: direct token value; avoid where process environments are visible.
-- `HONCHO_BASE_URL`: Honcho API base URL; default `http://honcho-api-1:8000`.
-- `HONCHO_WORKSPACE`: workspace slug; set this to a workspace available to your deployment.
-- `HONCHO_OBSERVER`, `HONCHO_OBSERVED`: Honcho peer IDs; set these to the observer and observed peers available to your deployment.
+- `MEMORY_PROVIDER`: selects the memory adapter; currently only `honcho` is implemented (default `honcho`). Unsupported values fail initialization.
+- `HONCHO_BASE_URL`: Honcho API base URL; required when `MEMORY_PROVIDER=honcho`.
+- `HONCHO_WORKSPACE`: Honcho workspace slug; required when `MEMORY_PROVIDER=honcho`.
+- `HONCHO_OBSERVER`, `HONCHO_OBSERVED`: Honcho peer IDs; required when `MEMORY_PROVIDER=honcho`.
 - `MNEMOSYNE_BIND`, `MNEMOSYNE_PORT`: listen address and port; defaults `0.0.0.0` and `19080`.
 - `MNEMOSYNE_RESOURCE_URL`: externally advertised MCP resource URL.
 
 The sample client configuration is in [`examples/config.example.json`](examples/config.example.json). Each client entry specifies a `token_sha256`, scopes (`memory`, `memory:write`, `personas`), and allowed persona aliases.
+
+## Memory Provider Strategy
+
+The server depends on the `MemoryStore` contract (`search`, `read`, `conclude`) rather than a concrete backend. `create_memory_store` selects an implemented adapter from `MEMORY_PROVIDER`. This release registers only `honcho`; other providers are unsupported until an adapter implements the contract and has provider-specific tests.
 
 ## Security
 

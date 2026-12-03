@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mnemosyne-shared-memory-mcp"
 version = "0.1.0"
-description = "A scoped, self-hostable shared-memory MCP server backed by Honcho"
+description = "A scoped, self-hostable shared-memory MCP server with a memory-provider strategy (currently Honcho only)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
