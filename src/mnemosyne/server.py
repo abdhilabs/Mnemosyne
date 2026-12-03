@@ -16,12 +16,16 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+class ConfigurationError(ValueError):
+    """Safe, actionable configuration diagnostic."""
+
+
 SCOPES = {"memory", "memory:write", "personas"}
 
 
 def load_config(config_path: Path, token: str) -> tuple[str, set[str], dict[str, str], str]:
     if not token:
-        raise ValueError("Authentication failed")
+        raise ConfigurationError("Authentication failed")
     data = json.loads(config_path.read_text(encoding="utf-8"))
     digest = hashlib.sha256(token.encode()).hexdigest()
     selected = None
@@ -29,26 +33,26 @@ def load_config(config_path: Path, token: str) -> tuple[str, set[str], dict[str,
     clients = data.get("clients")
     persona_catalog = data.get("persona")
     if not isinstance(clients, dict) or not isinstance(persona_catalog, dict):
-        raise ValueError("Invalid MCP configuration")
+        raise ConfigurationError("Invalid MCP configuration")
     if any(not isinstance(text, str) for text in persona_catalog.values()):
-        raise ValueError("Invalid persona catalog")
+        raise ConfigurationError("Invalid persona catalog")
     for client, spec in clients.items():
         if not isinstance(spec, dict):
-            raise ValueError("Invalid client entry")
+            raise ConfigurationError("Invalid client entry")
         expected = spec.get("token_sha256", "")
         if not isinstance(expected, str) or len(expected) != 64 or expected in seen:
-            raise ValueError("Invalid client token digest")
+            raise ConfigurationError("Invalid client token digest")
         seen.add(expected)
         scopes = set(spec.get("scopes", []))
         aliases = spec.get("persona", [])
         if not scopes <= SCOPES or not isinstance(aliases, list):
-            raise ValueError("Invalid client permissions")
+            raise ConfigurationError("Invalid client permissions")
         if any(alias not in persona_catalog for alias in aliases):
-            raise ValueError("Invalid client persona allowlist")
+            raise ConfigurationError("Invalid client persona allowlist")
         if hmac.compare_digest(expected, digest):
             selected = (str(client), scopes, {alias: persona_catalog[alias] for alias in aliases}, expected)
     if selected is None:
-        raise ValueError("Authentication failed")
+        raise ConfigurationError("Authentication failed")
     return selected
 
 
@@ -82,6 +86,8 @@ class HonchoHTTPStore:
         try:
             with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise RuntimeError("Invalid Honcho JSON response") from None
         except urllib.error.HTTPError as exc:
             raise RuntimeError(f"Honcho API returned HTTP {exc.code}") from None
         except (urllib.error.URLError, TimeoutError) as exc:
@@ -93,7 +99,10 @@ class HonchoHTTPStore:
 
     @staticmethod
     def _record(row: dict[str, Any]) -> dict[str, Any]:
-        content = str(row.get("content", ""))
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not row["id"] or not isinstance(row.get("content"), str)):
+            raise RuntimeError("Unexpected Honcho record response")
+        content = row["content"]
         source = "unknown"
         prefix = "[mnemosyne source="
         if content.startswith(prefix) and ";" in content:
@@ -112,20 +121,24 @@ class HonchoHTTPStore:
         )
         if not isinstance(response, list):
             raise RuntimeError("Unexpected Honcho query response")
-        return [self._record(row) for row in response if isinstance(row, dict)]
+        return [self._record(row) for row in response]
 
     def read(self, record_id: str) -> dict[str, Any]:
         filters = {**self.pair_filter, "id": {"in": [record_id]}}
         response = self._post(self.base + "/list?page=1&size=1", {"filters": filters})
-        items = response.get("items", []) if isinstance(response, dict) else []
+        if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+            raise RuntimeError("Unexpected Honcho list response")
+        items = response["items"]
+        for item in items:
+            self._record(item)
         row = next((item for item in items if item.get("id") == record_id), None)
         if row is None:
-            raise ValueError("Memory record not found in the authorized provider scope")
+            raise ConfigurationError("Memory record not found in the authorized provider scope")
         return self._record(row)
 
     def conclude(self, source: str, conclusion: str) -> dict[str, Any]:
         if not conclusion.strip() or len(conclusion) > 16000:
-            raise ValueError("Conclusion must contain 1-16000 characters")
+            raise ConfigurationError("Conclusion must contain 1-16000 characters")
         stamped_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         stamped = (f"[mnemosyne source={source}; channel=mnemosyne; "
                    f"timestamp={stamped_at}] {conclusion.strip()}")
@@ -145,7 +158,7 @@ class HonchoHTTPStore:
 def create_memory_store(provider: str) -> MemoryStore:
     """Select an implemented memory backend by provider name."""
     if provider != "honcho":
-        raise ValueError(f"Unsupported memory provider: {provider}")
+        raise ConfigurationError("Unsupported memory provider; set MEMORY_PROVIDER=honcho")
     settings = {
         "base_url": os.environ.get("HONCHO_BASE_URL", ""),
         "workspace": os.environ.get("HONCHO_WORKSPACE", ""),
@@ -154,7 +167,7 @@ def create_memory_store(provider: str) -> MemoryStore:
     }
     missing = [key for key, value in settings.items() if not value]
     if missing:
-        raise ValueError(f"Missing Honcho settings: {', '.join(missing)}")
+        raise ConfigurationError(f"Missing Honcho settings: {', '.join(missing)}")
     return HonchoHTTPStore(**settings)
 
 
@@ -226,9 +239,12 @@ def build_server(client: str, scopes: set[str], personas: dict[str, str], store:
 def main() -> int:
     config_path = Path(os.environ.get("MNEMOSYNE_CONFIG", "/etc/mnemosyne/config.json"))
     token_path = os.environ.pop("MNEMOSYNE_TOKEN_FILE", "")
+    stage = "read token file (check MNEMOSYNE_TOKEN_FILE and permissions)"
     try:
         token = Path(token_path).read_text(encoding="utf-8").strip() if token_path else os.environ.pop("MNEMOSYNE_TOKEN", "")
+        stage = "load client configuration (check MNEMOSYNE_CONFIG, JSON and permissions)"
         client, scopes, personas, digest = load_config(config_path, token)
+        stage = "configure provider and server (check HONCHO_* and MNEMOSYNE_PORT)"
         provider = os.environ.get("MEMORY_PROVIDER", "honcho").lower()
         bind = os.environ.get("MNEMOSYNE_BIND", "0.0.0.0")
         port = int(os.environ.get("MNEMOSYNE_PORT", "19080"))
@@ -237,7 +253,8 @@ def main() -> int:
         verifier = StaticClient(client, scopes, digest)
         server = build_server(client, scopes, personas, store, verifier, resource_url)
     except Exception as exc:
-        print(f"Mnemosyne: initialization failed ({type(exc).__name__})", file=sys.stderr)
+        detail = str(exc) if isinstance(exc, ConfigurationError) else type(exc).__name__
+        print(f"Mnemosyne: initialization failed: {stage}: {detail}", file=sys.stderr)
         return 1
     server.run(transport="streamable-http", host=bind, port=port,
                streamable_http_path="/mcp", stateless_http=True)

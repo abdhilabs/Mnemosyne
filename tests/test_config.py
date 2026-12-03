@@ -88,7 +88,7 @@ class ConfigTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cast(HonchoHTTPStore, store).base, "http://example.test/v3/workspaces/workspace/conclusions")
 
     def test_unknown_provider_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "Unsupported memory provider: other"):
+        with self.assertRaisesRegex(ValueError, "Unsupported memory provider"):
             create_memory_store("other")
 
     def test_honcho_requires_its_settings(self):
