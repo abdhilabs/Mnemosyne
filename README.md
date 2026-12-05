@@ -48,11 +48,19 @@ The sample client configuration is in [`examples/config.example.json`](examples/
 
 Use a unique high-entropy token per client and keep token files and deployment configuration out of version control. Grant `memory:write` only when needed. Persona entries are visible to authorized clients; do not place secrets or private information there. The server does not provide TLS: keep it on a trusted private network or put it behind a properly secured TLS proxy. Review the configuration and deployment before use; the project has not received an independent security audit.
 
-## Codex auto-sync PoC (not deployed)
+## Metadata-only Codex Stop queue PoC (not deployed)
 
-A local, metadata-only Codex Stop adapter and an opt-in server receipt tool are available for isolated testing. The adapter queues completion IDs without network calls or transcript export; it does not automatically extract or write memories. The optional `memory_sync` tool binds routing to authenticated server configuration and reconciles uncertain writes without blind retries. Legacy `memory_conclude` behavior is unchanged.
+The experimental branch `feat/mnemosyne-codex-autosync-poc` contains an offline Stop adapter and a separate, optional server receipt tool. The historical branch and filenames retain “autosync”; this is not full auto-sync.
 
-See the [Mac Mini supervised test and rollback runbook](docs/mac-mini-autosync-poc.md) and [TDD verification record](docs/autosync-tdd.md). No live hook, worker or service is installed. Server opt-in requires an explicit per-client `memory_route`, both read/write permissions, and a private persistent `MNEMOSYNE_SYNC_LEDGER` directory; see the runbook before enabling it.
+- The adapter durably queues session/turn metadata as `awaiting_review`. It does not read transcripts, extract facts, call a model or provider, or deliver memories.
+- The optional `memory_sync` tool accepts already approved content under authenticated server routing. It is not connected to the adapter and does not drain or acknowledge the queue. Legacy `memory_conclude` is not made idempotent.
+- Native hook firing remains unverified. An earlier `codex exec` attempt produced no row; the cause is unresolved. GUI/IDE, restart, and sleep/wake coverage are not certified. The full Mac offline gate, including literal shell-stage tests, still needs an operator run.
+
+Start with the [PoC checkout, offline tests, queue inspection, and limits](docs/mac-mini-autosync-poc.md). Use the authoritative [Codex Stop validation and no-row diagnosis runbook](docs/codex-stop-validation.md) for the tested shell stages, native acceptance, and exact-backup rollback. The [TDD verification record](docs/autosync-tdd.md) records implementation checks, not native coverage.
+
+Use Python 3.11 or later; Mac system Python 3.9 is unsupported. Offline adapter/probe/runbook tests need only the standard library. The full suite needs an isolated environment already provisioned with `mcp==2.3.0`; provider tests use synthetic loopback HTTP, not production memory.
+
+Checking out or testing this branch is neither a merge into `main` nor a deployment. The reviewed PoC predates the independent provider-strategy/hardening and reusable-skill changes on `main`; those changes are not included here. Do not combine configuration assumptions across branches. No hook, worker, or service is installed by these tests. Native hook installation, config/trust changes, model turns, and optional server writes each require separate explicit approval.
 
 ## License
 

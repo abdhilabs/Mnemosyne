@@ -1,15 +1,46 @@
-# Mac Mini / Codex auto-sync proof of concept
+# Mac Mini: metadata-only Codex Stop queue PoC
 
 ## Scope and limits
 
-This branch is **not a deployed auto-sync service**. It implements two independently testable seams:
+This proof of concept (PoC) is not a deployed auto-sync service. The historical branch and filenames retain “autosync”. It implements two independent components, with no connection between them:
 
-1. `python -m mnemosyne.codex_stop`: a standard-library-only, offline Stop command handler. It durably queues **metadata only**, never reads a transcript, invokes a model, contacts MCP, or writes Honcho. Jobs start as `awaiting_review`, not `synced`.
-2. Optional authenticated `memory_sync(request_id, conclusion)`: a server-side receipt path for **already approved content**, with durable intent, exact readback, and fail-closed reconciliation. It does not drain the Mac queue or extract facts.
+1. `python -m mnemosyne.codex_stop`: a standard-library-only, offline Stop command handler. It durably queues metadata only, never reads a transcript, invokes a model, contacts MCP, or writes Honcho. Jobs start as `awaiting_review`, not `synced`.
+2. Optional authenticated `memory_sync(request_id, conclusion)`: a server-side receipt path for already approved content, with durable intent, exact readback, and fail-closed reconciliation. It does not drain or acknowledge the Mac queue or extract facts. A receipt does not change a queue row's state.
 
-No worker, launchd agent, historical backfill, automatic family-private routing, or live configuration is installed by this PoC. The future live rollout target is **Mac Mini**, supervised separately by the default Hermes agent after code review and explicit operator approval. Hermes/Zann and Nouride/Laras installs are out of scope.
+No worker, launchd agent, historical backfill, automatic family-private routing, or live configuration is installed by this PoC. Mac Mini rollout needs separate supervision, code review, and explicit operator approval. Other agent installations are out of scope.
 
-The design follows the completion-adapter → durable outbox → authenticated write/readback architecture from the prior research. Codex behavior was researched against CLI **0.173.0**; check the actual executable, runtime and effective `CODEX_HOME` before trying native hooks. CLI evidence is not GUI/IDE coverage. Sources: [Codex hooks](https://developers.openai.com/codex/hooks/) and pinned [Stop input](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/hooks/src/events/stop.rs).
+Native Codex hook firing remains unverified. A prior `codex exec` attempt completed without a queue row; its cause remains unresolved. GUI/IDE, restart, and sleep/wake behavior are not certified. Earlier Mac adapter/probe checks passed, but the full offline gate, including the literal shell-stage suite, still needs a Mac operator run. Linux tests and disposable-provider integration do not establish native Mac coverage.
+
+Use the authoritative [Codex Stop validation and no-row diagnosis runbook](codex-stop-validation.md) for offline gates, native acceptance, diagnostics, and exact-backup rollback. Its marked shell blocks are exercised by tests. This overview does not authorize hook installation, config/trust changes, model turns, or server writes.
+
+Codex behavior was researched against CLI 0.173.0. Check the actual executable, runtime, and effective `CODEX_HOME` before any approved native test. CLI evidence is not GUI/IDE coverage. Sources: [Codex hooks](https://developers.openai.com/codex/hooks/) and pinned [Stop input](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/hooks/src/events/stop.rs).
+
+## Get the reviewed feature branch
+
+Use Git and a new, isolated checkout. These commands fetch source over the network; subsequent offline tests do not need Codex, credentials, a running Mnemosyne server, or Honcho. Do not run the README's server setup/start steps for a queue-only test.
+
+After the feature branch has been published, clone it explicitly into a new directory:
+
+```sh
+git clone --single-branch --branch feat/mnemosyne-codex-autosync-poc \
+  https://github.com/abdhilabs/Mnemosyne.git Mnemosyne-poc
+cd Mnemosyne-poc
+git branch --show-current
+git rev-parse HEAD
+```
+
+Alternatively, in an existing isolated clone, first inspect `git status --short`. Continue only if it is clean and not serving a running installation. Fetch only the feature ref and check it out detached, without moving a local branch:
+
+```sh
+git status --short
+git fetch origin refs/heads/feat/mnemosyne-codex-autosync-poc:refs/remotes/origin/feat/mnemosyne-codex-autosync-poc
+git switch --detach origin/feat/mnemosyne-codex-autosync-poc
+git rev-parse HEAD
+```
+
+If the remote branch is absent or Git refuses a step, stop. Do not substitute `main`, reset local changes, or merge/rebase another branch. Confirm the printed commit against the published handoff before testing. The reviewed validation baseline is `3c4fd35c87be5e9ca6041c90e243cb088e45fb06`; publication may add documentation-only descendants.
+
+This feature branch is separate from `main`. Checkout and tests neither merge nor deploy it. The reviewed PoC predates `main`'s independent provider-strategy/hardening and reusable-skill changes; those are not included here. Use this branch's documentation, source, and example config together. Do not import `main`'s configuration assumptions into this PoC.
 
 ## Local queue contract
 
@@ -61,56 +92,63 @@ Reconciliation uses authorized pair-filtered list pages (100 rows, at most 20 pa
 
 **Guarantee:** at most one provider-create attempt per stable namespace/key while its shared durable ledger is intact. There is no verified provider-side atomic idempotency contract. A crash after intent but before POST may remain uncertain forever. Losing/resetting/restoring an old ledger, using separate ledger directories on replicas, changing namespaces, using a new key, or bypassing through `memory_conclude` defeats the guarantee. All instances for the same namespace must use the **same local ledger file**; this PoC is not a distributed ledger. Never delete a ledger to clear an uncertain write. Back up it consistently with SQLite, and retain it across restarts/upgrades.
 
-## Stage A — supervised Mac Mini offline tests (no configuration changes)
+## Stage A — offline checks without hook installation
 
-For the current supported-runtime checks, native-surface acceptance, diagnostic wrapper, no-row decision tree and exact-backup rollback, follow [Codex Stop validation](codex-stop-validation.md). It supersedes the abbreviated Stage A/B procedure below; native testing remains explicitly gated and is not authorized by this document.
+Prerequisites: the reviewed checkout above, a local owner-controlled test directory, and Python 3.11 or later. Mac system Python 3.9 is unsupported. Choose a supported interpreter explicitly; the Homebrew path below is an example of an already installed runtime, not an installation command. If it is absent, stop and arrange a supported runtime separately. Do not install packages into system Python.
 
-Run these from an isolated checkout containing the reviewed PoC and the VM JSON-decoder fix, with Python 3.11+:
+From the checkout root, run the standard-library-only adapter, diagnostic probe, and literal runbook suites:
 
 ```sh
-# Stay on the reviewed checkout; do not switch back to the pre-fix feature tip.
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python -m compileall -q src tests
+PY=/opt/homebrew/bin/python3
+"$PY" --version                         # require >=3.11
+PYTHONPATH=src "$PY" -W error::ResourceWarning -m unittest discover -s tests -p test_autosync.py -v
+PYTHONPATH=src "$PY" -W error::ResourceWarning -m unittest discover -s tests -p test_codex_stop_probe.py -v
+PYTHONPATH=src "$PY" -W error::ResourceWarning -m unittest discover -s tests -p test_codex_stop_runbook.py -v
+"$PY" -m compileall -q src tests tools
 ```
 
-Tests use temporary journals and synthetic data only. Provider adapter tests bind an ephemeral **loopback** HTTP server; they never use `HONCHO_*` or contact a configured memory endpoint. Baseline config tests and MCP tool-schema/permission tests are included.
+On another platform, replace `PY` with the absolute path to its supported interpreter. See the [authoritative offline gate](codex-stop-validation.md#2-offline-gate-safe-without-hook-installation) for test isolation and diagnostic contracts. The shell-stage tests use temporary synthetic configs, not your real Codex home, and never launch Codex.
 
-Exercise the adapter by hand without Codex or MCP (choose a fresh local path):
+The full suite additionally needs an isolated Python environment already provisioned with `mcp==2.3.0` from this branch's `requirements.txt`. Provisioning dependencies, if needed, is a separate network-enabled prerequisite. No live config, token, or provider is needed. Replace the placeholder with that environment's absolute interpreter path:
+
+```sh
+PYTHONPATH=src /ABSOLUTE/VENV/bin/python -W error::ResourceWarning -m unittest discover -s tests -v
+/ABSOLUTE/VENV/bin/python -m compileall -q src tests tools
+```
+
+Tests use temporary journals and synthetic data only. Provider adapter tests bind an ephemeral loopback HTTP server; they never use `HONCHO_*` or contact a configured memory endpoint. Baseline config and MCP tool-schema/permission tests are included. Neither test path starts a deployed service or proves native hook firing.
+
+### Inspect and replay a synthetic queue event
+
+For a manual adapter-only check, keep `PY` set to a supported interpreter. The inspection command also needs `sqlite3` with `-readonly` support. Choose a fresh local path under a trusted, owner-controlled parent, with no symlink components. The example path must not already exist. Do not use the native validation run directory or any real delivery ledger.
 
 ```sh
 OUTBOX="$HOME/Library/Application Support/Mnemosyne-PoC/offline-outbox"
 printf '%s\n' '{"hook_event_name":"Stop","session_id":"synthetic-session","turn_id":"synthetic-turn","stop_hook_active":false,"last_assistant_message":"Synthetic text discarded"}' |
-  PYTHONPATH=src .venv/bin/python -m mnemosyne.codex_stop --outbox "$OUTBOX" --profile synthetic-mac
+  PYTHONPATH=src "$PY" -m mnemosyne.codex_stop --outbox "$OUTBOX" --profile synthetic-mac
 sqlite3 -readonly "$OUTBOX/outbox.sqlite3" 'SELECT event_key, payload, state FROM jobs;'
 ```
 
-Expected conditions (not precomputed results): one `awaiting_review` row; no assistant text/path in payload; shell exit 0 and stdout `{}`. Repeat the exact input: still one row. Change `turn_id`: a second row. Set `stop_hook_active:true` or `MNEMOSYNE_SYNC_WORKER=1`: no additional row. Repeat after closing the shell/restarting the test process, and offline if desired; this module has no network client. The tests also kill a writer holding an uncommitted SQLite transaction and prove rollback plus replay on restart. Run on the Mac to verify platform behavior; Linux tests do not certify sleep/wake or Mac filesystem durability.
+Expected conditions, not precomputed results:
 
-## Stage B — native Stop firing (later, explicit approval required)
+- The adapter exits 0 and prints `{}`. Readback shows one `awaiting_review` row, with no assistant text or transcript path.
+- Repeat the same pipe with identical profile/session/turn: still one identical row and event key. Change only `turn_id`: a second row.
+- Set `stop_hook_active` to boolean `true`, or set `MNEMOSYNE_SYNC_WORKER=1` on the adapter process: no additional row. A guarded or recursive call is skipped, not evidence of coverage.
+- Repeat the same event in a new shell with the same interpreter, path, and profile to check process-restart replay. This is not a Codex restart or sleep/wake test.
 
-1. Have the default agent record `command -v codex`, `codex --version`, `codex features list`, effective `CODEX_HOME`, and the actual CLI/app/IDE surface. Use synthetic turns in a disposable project, with no memory tools invoked. Verify the pinned Stop fields against that runtime if the version differs. Do not print credential/config contents.
-2. Review existing user/project/system/plugin hooks. Back up the **effective** hooks file privately; preserve all existing handlers (including unrelated Stop policies). Do not replace the entire file, add the command to both TOML and JSON, or assume a worktree isolates user hooks.
-3. Prepare a reviewed wrapper using absolute paths (replace the placeholders locally, not in Git). It must not contain credentials:
+Keep event IDs and payloads private even though they contain metadata only. A row proves local enqueue, not memory delivery. There is no automatic extraction, drain, ACK, or pruning. The tests also kill an uncommitted SQLite writer and check rollback/replay. Run the offline gate on the Mac to verify platform behavior; Linux checks do not certify Mac filesystem durability or sleep/wake.
 
-   ```sh
-   #!/bin/sh
-   export PYTHONPATH='/ABSOLUTE/PATH/TO/REVIEWED/CHECKOUT/src'
-   exec '/ABSOLUTE/PATH/TO/REVIEWED/CHECKOUT/.venv/bin/python' -m mnemosyne.codex_stop \
-     --outbox '/ABSOLUTE/PRIVATE/LOCAL/OUTBOX' --profile synthetic-mac
-   ```
+## Stage B — native validation requires explicit approval
 
-4. Merge **one** command into the existing `hooks.Stop` array; this is a fragment, not a replacement file:
+Use only the [authoritative native validation procedure](codex-stop-validation.md#3-operator-preflight-and-exact-private-backup-approval-required), not an abbreviated hook fragment. It defines the candidate, bounded timeout, exact private backups, additive registration, selective trust, synthetic turn, minimized verification/replay, no-row diagnosis, and collision-safe rollback.
 
-   ```json
-   {"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"/ABSOLUTE/PATH/TO/mnemosyne-stop.sh\""}]}]}}
-   ```
+Approval must cover the exact runtime/surface, candidate command, config installation, trust changes, model turn, and rollback. A checkout is not authorization. Review all effective user/project/system/plugin handlers privately and preserve unrelated handlers and ordering. A worktree does not isolate user hooks. Read-only model sandboxing does not contain command-hook side effects. Never bypass trust, manually edit trusted hashes, duplicate TOML/JSON registration, or add a daemon to compensate for a nonfiring surface.
 
-   Review/trust it through the installed Codex hook UI. Changed untrusted hooks may be skipped. Use the normal synchronous command handler, not a background command, MCP Stop handler, blocking continuation, or SessionEnd fallback. No launchd service is needed or authorized here.
-5. Run one synthetic ordinary turn **without** a sync prompt and without closing the session. Read the local queue and match session/turn IDs. Record local command exit/failure status and elapsed time without dumping stdin or transcripts. The row must be committed before handler return; `{}` alone is not proof. Compare before/after counts so existing rows do not masquerade as new coverage.
-6. Replay the captured **metadata-only** event manually, verify dedupe, restart Codex, repeat with another synthetic turn, and test offline enqueue/sleep-wake under supervision. Verify no loop/continued model turn and no Honcho call. Other installed hooks may continue or block independently; attribute behavior correctly.
-7. Test each real GUI/IDE surface separately with its actual binary/home. A nonfiring surface is a failed coverage test, not a reason to add a new live daemon automatically.
+Require a fresh native invocation, exact matching metadata row, exit/latency checks, unchanged same-event replay, and verified rollback. `{}` or a completed model response alone is not a pass.
+
+Keep the handler synchronous: no background command, MCP Stop handler, blocking continuation, or SessionEnd fallback. Use an ordinary synthetic turn without a sync prompt and leave the session open. Check that this handler causes neither a continuation nor a provider call. Attribute other hooks' behavior separately.
+
+A successful test covers only that exact surface/runtime/config. GUI/IDE, Codex restart, offline native operation, and sleep/wake each need separately approved coverage. Preserve and report failures; the prior exec no-row result remains unresolved.
 
 ## Stage C — optional isolated write/readback test (separate authorization)
 
@@ -131,7 +169,7 @@ No stage claims end-to-end automatic fact extraction/delivery. A privacy-reviewe
 
 ## Rollback and failure handling
 
-- Stop native testing and remove only this PoC handler from the effective hooks source; preserve unrelated handlers and re-review trust. Stop any manually launched test process. Nothing in this branch installs a service.
+- Stop native testing and close the synthetic session. Follow the [authoritative exact-backup rollback and partial-failure recovery](codex-stop-validation.md#6-decision-tree-and-rollback), including collision checks and native confirmation of original hooks/trust. Do not replace a changed config blindly or treat removal of one handler as complete trust rollback. Preserve unrelated handlers. Nothing in this branch installs a service.
 - Keep the offline outbox for inspection; archive/delete only the synthetic local test directory after confirming its path and that no writer is running. Never delete a server ledger used for real delivery, even during rollback.
 - Unset `MNEMOSYNE_SYNC_LEDGER` in an isolated test instance to hide the new tool, then restart it; preserve its ledger. Restore the previous reviewed route only with authorization. No live server was changed by implementing this branch.
 - `enqueue_failed`: inspect disk space, local ownership/modes and lock contention without exposing raw input; do not weaken permissions or silently discard the event. An unsuccessful enqueue requires source reconciliation/operator accounting.
