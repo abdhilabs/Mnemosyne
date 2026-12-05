@@ -63,10 +63,12 @@ Reconciliation uses authorized pair-filtered list pages (100 rows, at most 20 pa
 
 ## Stage A — supervised Mac Mini offline tests (no configuration changes)
 
-Run these from an isolated checkout of the reviewed branch, with Python 3.11+:
+For the current supported-runtime checks, native-surface acceptance, diagnostic wrapper, no-row decision tree and exact-backup rollback, follow [Codex Stop validation](codex-stop-validation.md). It supersedes the abbreviated Stage A/B procedure below; native testing remains explicitly gated and is not authorized by this document.
+
+Run these from an isolated checkout containing the reviewed PoC and the VM JSON-decoder fix, with Python 3.11+:
 
 ```sh
-git switch feat/mnemosyne-codex-autosync-poc
+# Stay on the reviewed checkout; do not switch back to the pre-fix feature tip.
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v
