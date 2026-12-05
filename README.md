@@ -48,6 +48,12 @@ The sample client configuration is in [`examples/config.example.json`](examples/
 
 Use a unique high-entropy token per client and keep token files and deployment configuration out of version control. Grant `memory:write` only when needed. Persona entries are visible to authorized clients; do not place secrets or private information there. The server does not provide TLS: keep it on a trusted private network or put it behind a properly secured TLS proxy. Review the configuration and deployment before use; the project has not received an independent security audit.
 
+## Codex auto-sync PoC (not deployed)
+
+A local, metadata-only Codex Stop adapter and an opt-in server receipt tool are available for isolated testing. The adapter queues completion IDs without network calls or transcript export; it does not automatically extract or write memories. The optional `memory_sync` tool binds routing to authenticated server configuration and reconciles uncertain writes without blind retries. Legacy `memory_conclude` behavior is unchanged.
+
+See the [Mac Mini supervised test and rollback runbook](docs/mac-mini-autosync-poc.md) and [TDD verification record](docs/autosync-tdd.md). No live hook, worker or service is installed. Server opt-in requires an explicit per-client `memory_route`, both read/write permissions, and a private persistent `MNEMOSYNE_SYNC_LEDGER` directory; see the runbook before enabling it.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

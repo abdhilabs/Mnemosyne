@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -50,6 +51,22 @@ def load_config(config_path: Path, token: str) -> tuple[str, set[str], dict[str,
     if selected is None:
         raise ValueError("Authentication failed")
     return selected
+
+
+def load_memory_route(config_path: Path, client: str) -> dict[str, str] | None:
+    """Select a route only after load_config authenticates this instance's client."""
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    spec = data["clients"].get(client)
+    if not isinstance(spec, dict):
+        raise ValueError("Unknown authenticated client")
+    if "memory_route" not in spec:
+        return None
+    route = spec["memory_route"]
+    if (not isinstance(route, dict) or set(route) != {"name", "workspace", "observer", "observed"}
+            or any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+                   for value in route.values())):
+        raise ValueError("Invalid memory route")
+    return route
 
 
 class HonchoHTTPStore:
@@ -113,6 +130,23 @@ class HonchoHTTPStore:
             raise ValueError("Conclusion not found in the authorized Hermes memory scope")
         return self._record(row)
 
+    def find_sync(self, source: str, payload: str) -> list[dict[str, Any]]:
+        """Bounded exact scan, never semantic search or evidence authorizing a retry."""
+        from mnemosyne.sync import matches_payload
+        matches = []
+        for page in range(1, 21):
+            response = self._post(self.base + f"/list?page={page}&size=100", {"filters": self.pair_filter})
+            items = response.get("items") if isinstance(response, dict) else None
+            if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+                raise RuntimeError("Unexpected Honcho list response")
+            for item in items:
+                record = self._record(item)
+                if matches_payload(record, source, payload):
+                    matches.append(record)
+            if len(items) < 100:
+                return matches
+        raise RuntimeError("Reconciliation scan incomplete; operator review required")
+
     def conclude(self, source: str, conclusion: str) -> dict[str, Any]:
         if not conclusion.strip() or len(conclusion) > 16000:
             raise ValueError("Conclusion must contain 1-16000 characters")
@@ -145,7 +179,7 @@ class StaticClient:
 
 
 def build_server(client: str, scopes: set[str], personas: dict[str, str], store: Any,
-                 verifier: StaticClient, resource_url: str) -> MCPServer:
+                 verifier: StaticClient, resource_url: str, *, sync: Any = None) -> MCPServer:
     auth = AuthSettings(issuer_url=resource_url, resource_server_url=resource_url,
                         validate_token_resource=False)
     server = MCPServer(name="Mnemosyne", version="0.1.0",
@@ -153,7 +187,7 @@ def build_server(client: str, scopes: set[str], personas: dict[str, str], store:
     if "memory" in scopes:
         @server.tool()
         def memory_search(query: str, limit: int = 10) -> dict[str, Any]:
-            """Search Hermes Honcho conclusions for Abdhi, written by Zann Agent."""
+            """Search Honcho conclusions within this client's authorized memory scope."""
             if not query.strip() or not 1 <= limit <= 50:
                 raise ToolError("Invalid query or limit")
             try:
@@ -176,6 +210,19 @@ def build_server(client: str, scopes: set[str], personas: dict[str, str], store:
             try:
                 return store.conclude(client, conclusion)
             except (RuntimeError, ValueError) as exc:
+                raise ToolError(str(exc)) from None
+
+    if sync is not None and {"memory", "memory:write"} <= scopes:
+        @server.tool()
+        def memory_sync(request_id: str, conclusion: str) -> dict[str, Any]:
+            """Submit approved content once; retry reconciles uncertain writes, never reposts.
+
+            Only state=verified is a historical exact-readback receipt, not a queue ACK.
+            Identity and memory route are fixed by authenticated server configuration.
+            """
+            try:
+                return sync.submit(request_id, conclusion)
+            except (RuntimeError, ValueError, OSError) as exc:
                 raise ToolError(str(exc)) from None
 
     if "personas" in scopes:
@@ -201,9 +248,19 @@ def main() -> int:
         bind = os.environ.get("MNEMOSYNE_BIND", "0.0.0.0")
         port = int(os.environ.get("MNEMOSYNE_PORT", "19080"))
         resource_url = os.environ.get("MNEMOSYNE_RESOURCE_URL", f"http://127.0.0.1:{port}")
+        route = load_memory_route(config_path, client)
+        if route is not None:
+            workspace, observer, observed = (route["workspace"], route["observer"], route["observed"])
         store = HonchoHTTPStore(base_url, workspace, observer, observed)
+        sync = None
+        ledger_path = os.environ.get("MNEMOSYNE_SYNC_LEDGER", "")
+        if ledger_path:
+            if route is None:
+                raise ValueError("Sync requires an explicit authenticated memory route")
+            from mnemosyne.sync import SyncLedger
+            sync = SyncLedger(Path(ledger_path), client, {**route, "base_url": base_url}, store)
         verifier = StaticClient(client, scopes, digest)
-        server = build_server(client, scopes, personas, store, verifier, resource_url)
+        server = build_server(client, scopes, personas, store, verifier, resource_url, sync=sync)
     except Exception as exc:
         print(f"Mnemosyne: initialization failed ({type(exc).__name__})", file=sys.stderr)
         return 1
