@@ -40,10 +40,11 @@ PY=/opt/homebrew/bin/python3
 "$PY" --version                         # require >=3.11
 PYTHONPATH=src "$PY" -W error::ResourceWarning -m unittest discover -s tests -p test_autosync.py -v
 PYTHONPATH=src "$PY" -W error::ResourceWarning -m unittest discover -s tests -p test_codex_stop_probe.py -v
+PYTHONPATH=src "$PY" -W error::ResourceWarning -m unittest discover -s tests -p test_codex_stop_runbook.py -v
 "$PY" -m compileall -q src tests tools
 ```
 
-These two suites need standard library only; temporary journal paths resolve the platform temp-directory alias before testing. Keep explicit symlink-refusal coverage. For the full suite use an **already provisioned isolated** Python environment with `mcp==2.3.0`, not the system Python; dependency provisioning is a separate prerequisite if absent:
+These three suites need standard library only; the runbook suite executes the marked shell blocks against temporary synthetic config files and injects copy/compare/rename failures, never uses the real Codex home, and never launches Codex. The offline adapter/probe suites use fresh isolated journals; temporary journal paths resolve the platform temp-directory alias before testing. Keep explicit symlink-refusal coverage. For the full suite use an **already provisioned isolated** Python environment with `mcp==2.3.0`, not the system Python; dependency provisioning is a separate prerequisite if absent:
 
 ```sh
 PYTHONPATH=src /ABSOLUTE/VENV/bin/python -W error::ResourceWarning -m unittest discover -s tests -v
@@ -59,27 +60,45 @@ A direct pipe into `observe` tests only the adapter/probe, never native firing. 
 
 Run from the **same local Terminal/environment** that will launch Codex; for App/IDE instead inspect that surface's actual server/executable/home. An SSH environment does not prove GUI environment. Do not install an App or extension just to broaden this test.
 
+Set these inputs in the operator shell, using a new unique directory name for `RUN` (it must not exist). Use physical absolute paths; do not reuse a failed run directory.
+
 ```sh
-CODEX="$HOME/.local/bin/codex"
+export CODEX="$HOME/.local/bin/codex"
+export CH="${CODEX_HOME:-$HOME/.codex}"
+export REPO=/ABSOLUTE/REVIEWED/CHECKOUT
+export PY=/opt/homebrew/bin/python3
+export RUN="$HOME/mnemosyne-native-test-UNIQUE"
+```
+
+Each marked stage is a **standalone subshell**: paste it whole, not inside `if`, `&&`, `||` or a function (which can disable shell `errexit`). Nonzero means **STOP**, not permission to continue. It will not exit the operator's parent shell. Markers are also used by offline tests to execute these literal blocks. Keep config writers quiesced throughout; these checks do not provide cross-process locking against same-user writers.
+
+<!-- stage:preflight -->
+```sh
+(
+set -eu
+: "${CH:?}" "${REPO:?}" "${PY:?}" "${RUN:?}" "${CODEX:?}"
 "$CODEX" --version
-"$CODEX" features list                   # hooks must be enabled
+"$CODEX" features list                   # operator must confirm hooks enabled
 printf 'CODEX_HOME=%s\n' "${CODEX_HOME-unset}"
-CH=$(cd "${CODEX_HOME:-$HOME/.codex}" && pwd -P)
-REPO=$(cd /ABSOLUTE/REVIEWED/CHECKOUT && pwd -P)
-PY=/opt/homebrew/bin/python3              # or verified supported isolated runtime
+# Resolve paths before any backup; require physical, absolute input paths.
+test "$CH" = "$(cd "$CH" && pwd -P)"
+test "$REPO" = "$(cd "$REPO" && pwd -P)"
+test "$(dirname "$RUN")" = "$(cd "$(dirname "$RUN")" && pwd -P)"
+"$PY" -c 'import sys; assert sys.version_info >= (3, 11)'
+test -f "$REPO/tools/codex_stop_probe.py"
+test -f "$CH/hooks.json"
+test ! -L "$CH/hooks.json"
+test -f "$CH/config.toml"
+test ! -L "$CH/config.toml"
 umask 077
-RUN=$(mktemp -d "$HOME/mnemosyne-native-test.XXXXXX")
-RUN=$(cd "$RUN" && pwd -P)                # avoid macOS path aliases/symlink ancestors
-export CH REPO PY RUN
-# Refuse symlink config targets; inspect/resolve the actual source before proceeding if refused.
-test -f "$CH/hooks.json" && test ! -L "$CH/hooks.json"
-test -f "$CH/config.toml" && test ! -L "$CH/config.toml"
+mkdir -m 700 "$RUN"                     # exclusive: never reuse partial backups
 cp -p "$CH/hooks.json" "$RUN/hooks.before.json"
-cp -p "$CH/config.toml" "$RUN/config.before.toml"
 cmp -s "$CH/hooks.json" "$RUN/hooks.before.json"
+cp -p "$CH/config.toml" "$RUN/config.before.toml"
 cmp -s "$CH/config.toml" "$RUN/config.before.toml"
-test ! -e "$RUN/outbox" && test ! -e "$RUN/probe"
 mkdir -m 700 "$RUN/project"
+touch "$RUN/preflight.ready"            # only complete backups unlock candidate
+)
 ```
 
 Keep `$RUN` private and outside Git; backups can contain private commands/credentials. Never print or attach them. Inspect existing JSON/TOML/project/managed/plugin hooks and their trust state privately through `/hooks` in the selected runtime. Preserve every preexisting handler and its ordering. Do not trust other hooks as a side effect. Any unexpected external-write handler is a **stop gate**, even with a no-tools prompt. Capture only source category, event, enabled/trust state and handler counts in the report, not raw commands/config.
@@ -88,7 +107,14 @@ Keep `$RUN` private and outside Git; backups can contain private commands/creden
 
 The following creates a candidate, **not a live registration**. Absolute paths bypass SSH/GUI PATH differences. The heredoc is intended for a local shell, not nested SSH quoting.
 
+<!-- stage:candidate -->
 ```sh
+(
+set -eu
+umask 077
+test -f "$RUN/preflight.ready"
+test ! -e "$RUN/outbox"
+test ! -e "$RUN/probe"
 "$PY" - <<'PY'
 import os, pathlib, shlex
 run, repo = pathlib.Path(os.environ['RUN']), pathlib.Path(os.environ['REPO'])
@@ -112,23 +138,52 @@ groups.append({'hooks': [{'type': 'command',
                          'command': shlex.quote(str(run/'stop.sh')), 'timeout': 5}]})
 (run/'hooks.candidate.json').write_text(json.dumps(doc, indent=2) + '\n')
 PY
+touch "$RUN/candidate.ready"
+)
 ```
 
 Review the candidate privately; check semantic difference is exactly **one appended group**, all original groups/keys unchanged. No TOML duplicate, matcher, async flag, MCP handler, continuation or alternate event. Do not run the wrapper manually in this fresh native evidence directory. The guard unset is for this isolated root-turn probe only; never use this wrapper for a worker.
 
 Only after approval, and with competing config writers/sessions quiesced, install the reviewed candidate atomically:
 
+<!-- stage:install -->
 ```sh
-cmp -s "$CH/hooks.json" "$RUN/hooks.before.json" || exit 1
-cp -p "$RUN/hooks.candidate.json" "$CH/hooks.mnemosyne-candidate.tmp"
-mv "$CH/hooks.mnemosyne-candidate.tmp" "$CH/hooks.json"
-cmp -s "$CH/hooks.json" "$RUN/hooks.candidate.json" || exit 1
+(
+set -eu
+umask 077
+test -f "$RUN/preflight.ready"
+test -f "$RUN/candidate.ready"
+for f in "$CH/hooks.json" "$CH/config.toml" "$RUN/hooks.before.json" \
+         "$RUN/config.before.toml" "$RUN/hooks.candidate.json"; do
+  test -f "$f"
+  test ! -L "$f"
+done
+cmp -s "$CH/hooks.json" "$RUN/hooks.before.json"
+cmp -s "$CH/config.toml" "$RUN/config.before.toml"
+TMP=$(mktemp "$CH/hooks.mnemosyne-candidate.XXXXXX")
+# On failure retain temp and backups; do not launch Codex or enter trust UI.
+cp -p "$RUN/hooks.candidate.json" "$TMP"
+cmp -s "$TMP" "$RUN/hooks.candidate.json"
+mv "$TMP" "$CH/hooks.json"
+cmp -s "$CH/hooks.json" "$RUN/hooks.candidate.json"
+)
 ```
 
 Launch a **fresh selected surface**; use `/hooks`/startup hook review to inspect this exact command source, then explicitly trust only the approved new handler. Do not bypass trust or edit trusted hashes manually. If this requires broader trust than authorized, stop and rollback. Save the resulting config privately for rollback collision detection:
 
+<!-- stage:snapshot -->
 ```sh
+(
+set -eu
+umask 077
+test -f "$CH/config.toml"
+test ! -L "$CH/config.toml"
+test ! -e "$RUN/config.after-review.toml"
+test ! -L "$RUN/config.after-review.toml"
 cp -p "$CH/config.toml" "$RUN/config.after-review.toml"
+cmp -s "$CH/config.toml" "$RUN/config.after-review.toml"
+touch "$RUN/review.ready"
+)
 ```
 
 Trust UI may write config: that is a separate explicitly approved change, not implied by file installation. Existing sessions/daemon may retain loaded state; close only the synthetic session and reopen through the same intended surface. Do not restart unrelated services.
@@ -199,21 +254,63 @@ Use offline regression tests for corruption/permissions/lock failures; do not in
 
 Rollback immediately on failure or after the bounded test, preserving exact backups. First close the synthetic session and ensure no probe command is running. Verify no concurrent hook/config edit occurred. Restore **only if both comparisons pass**; otherwise stop for a selective operator merge rather than overwriting someone else's changes:
 
+<!-- stage:rollback -->
 ```sh
-cmp -s "$CH/hooks.json" "$RUN/hooks.candidate.json" || exit 1
-cmp -s "$CH/config.toml" "$RUN/config.after-review.toml" || exit 1
-cp -p "$RUN/hooks.before.json" "$CH/hooks.mnemosyne-restore.tmp"
-mv "$CH/hooks.mnemosyne-restore.tmp" "$CH/hooks.json"
-cp -p "$RUN/config.before.toml" "$CH/config.mnemosyne-restore.tmp"
-mv "$CH/config.mnemosyne-restore.tmp" "$CH/config.toml"
-cmp -s "$CH/hooks.json" "$RUN/hooks.before.json" || exit 1
-cmp -s "$CH/config.toml" "$RUN/config.before.toml" || exit 1
+(
+set -eu
+umask 077
+test -f "$RUN/preflight.ready"
+# No trust UI yet: compare against before. A failed snapshot after trust is NOT
+# permission to assume before: if neither exact snapshot matches, stop for review.
+EXPECTED="$RUN/config.before.toml"
+if test -f "$RUN/review.ready"; then
+  EXPECTED="$RUN/config.after-review.toml"
+fi
+for f in "$CH/hooks.json" "$CH/config.toml" "$RUN/hooks.before.json" \
+         "$RUN/config.before.toml" "$EXPECTED"; do
+  test -f "$f"
+  test ! -L "$f"
+done
+# Accept already restored targets so a partial rollback can be safely retried.
+if ! cmp -s "$CH/hooks.json" "$RUN/hooks.before.json"; then
+  test -f "$RUN/hooks.candidate.json"
+  test ! -L "$RUN/hooks.candidate.json"
+  cmp -s "$CH/hooks.json" "$RUN/hooks.candidate.json"
+fi
+if ! cmp -s "$CH/config.toml" "$RUN/config.before.toml"; then
+  cmp -s "$CH/config.toml" "$EXPECTED"
+fi
+# Stage and verify BOTH restores before replacing either target.
+HTMP=$(mktemp "$CH/hooks.mnemosyne-restore.XXXXXX")
+CTMP=$(mktemp "$CH/config.mnemosyne-restore.XXXXXX")
+cp -p "$RUN/hooks.before.json" "$HTMP"
+cmp -s "$HTMP" "$RUN/hooks.before.json"
+cp -p "$RUN/config.before.toml" "$CTMP"
+cmp -s "$CTMP" "$RUN/config.before.toml"
+mv "$HTMP" "$CH/hooks.json"
+cmp -s "$CH/hooks.json" "$RUN/hooks.before.json"
+mv "$CTMP" "$CH/config.toml"
+cmp -s "$CH/config.toml" "$RUN/config.before.toml"
+)
 ```
 
-If stopping **before** any trust UI change, compare config with `config.before.toml` instead; do not depend on a nonexistent after-review snapshot. If failed before candidate installation, leave originals untouched. Reopen the selected surface and inspect `/hooks` to verify PoC absence and original handlers/trust retained. If other active layers or trust stores were changed, rollback those only from their separately captured exact backups; this procedure authorizes none. Keep private synthetic evidence/backup for review; do not commit it. No server ledger or production data is ever removed.
+If stopping **before** any trust UI change, the block uses `config.before.toml`; it does not require a nonexistent after-review snapshot. Reopen the selected surface only after successful rollback and inspect `/hooks` to verify PoC absence and original handlers/trust retained. If other active layers or trust stores were changed, rollback those only from their separately captured exact backups; this procedure authorizes none. Keep private synthetic evidence/backup for review; do not commit it. No server ledger or production data is ever removed.
+
+### Partial-failure recovery (stop; never continue the test)
+
+- **Preflight/backup failure:** originals have not been changed. Do not create readiness markers by hand or reuse `$RUN`; retain any partial private backups for diagnosis and start again with a new directory only after fixing the prerequisite.
+- **Candidate failure:** no live target changed. Do not install; preserve evidence and restart preparation in a new directory. Markers indicate completed stages, not authorization or cryptographic integrity.
+- **Install copy/move/readback failure:** do not launch Codex or enter trust UI. Preserve `$RUN` and any uniquely named `hooks.mnemosyne-candidate.*` temporary file. Inspect only whether live hooks match the original or candidate via `cmp -s`. The rollback block accepts either exact state and the original config before trust; an unknown/missing/symlink target requires private operator review, not forced replacement.
+- **Trust snapshot failure:** stop before the synthetic turn. A partial after-review file is not a valid snapshot without `review.ready`; never manufacture that marker. If live config differs from the original, automated rollback refuses **both** targets. Quiesce writers and privately review/merge the exact backup against current config under explicit operator approval; preserve unrelated edits. No unconditional overwrite command is provided for an unknown state.
+- **Restore staging/copy/comparison failure:** both live targets remain unchanged until both staged copies are verified. Retain originals and temporary files, repair the failed disk/permission prerequisite without broad chmod, then rerun the whole rollback block.
+- **Restore rename/readback interruption:** the two files are **not a single atomic transaction**. If the first rename fails, the second is not attempted. If the second fails, hooks may already be original while config still contains approved trust changes. Keep Codex closed, preserve all backups/temps, resolve the failure and rerun the whole block. It accepts each target only in its known original/approved state, verifies both before any further replacement, and safely retries an already restored target. Unknown later edits require selective review. Never claim rollback complete until both final byte comparisons pass and original native hook/trust state is checked.
+
 
 ## Preparation verification (not native firing)
 
+- Safety revision: **46 tests passed on Linux Python 3.13.5**, including 10 tests executing the literal stages with synthetic files and fault-injected copy/comparison/rename failures. Covered symlink/missing targets, failed path resolution, backup failure blocking candidate/install, unchanged targets on failed install/staged restore, interrupted two-file rollback with exact retry, failed trust snapshot, concurrent-edit refusal, preservation of existing handlers/unknown keys, and byte-exact restoration. Compileall and diff checks passed. The added runbook suite has **not yet been run on Mac**; rerun all three offline suites there before native testing.
+- Safety TDD: observed the original symlink preflight return 0 and the original failed restore copy still mutate config; each regression passed after fail-fast stages were added. No adapter/server implementation changed.
+- Earlier preparation evidence (unchanged; not a rerun of Mac or native checks):
 - Linux Python 3.13.5: **36 tests passed**, with `ResourceWarning` treated as an error; compileall of `src`, `tests`, `tools` passed.
 - Mac Homebrew Python 3.14.7: **12 offline adapter/probe tests passed**; compileall passed. Temporary synthetic files were removed and absence verified. No packages, hooks, config or trust were installed/changed.
 - The literal candidate-generation, atomic registration and exact-backup restore shell blocks were exercised against **local synthetic config files**. Existing Stop and PostToolUse groups remained identical; wrapper → adapter → verify/replay passed with one row; both original config files restored byte-for-byte. This was not a Mac/native install.
