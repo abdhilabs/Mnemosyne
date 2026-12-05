@@ -129,7 +129,7 @@ class StopHookTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-m", "mnemosyne.codex_stop", "--outbox", str(self.directory),
              "--profile", "synthetic-codex"],
-            input="[" * 2000 + "0" + "]" * 2000, text=True, capture_output=True, timeout=5)
+            input="[" * 10000 + "0" + "]" * 10000, text=True, capture_output=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout.strip(), "{}")
         self.assertEqual(result.stderr.strip(), "Mnemosyne Stop: enqueue_failed")

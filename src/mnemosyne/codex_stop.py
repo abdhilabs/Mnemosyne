@@ -47,7 +47,7 @@ def main() -> int:
             print("{}")
             return 0
         enqueue(args.outbox, args.profile, event)
-    except (ValueError, OSError, sqlite3.Error):
+    except (ValueError, RecursionError, OSError, sqlite3.Error):
         print("{}")
         print("Mnemosyne Stop: enqueue_failed", file=sys.stderr)
         return 1
